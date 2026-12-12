@@ -22,6 +22,7 @@ class EPaperSSD1681 : public EPaperSSD1683 {
   bool transfer_previous_frame_();
   bool transfer_data() override;
   void refresh_screen(bool partial) override;
+  void deep_sleep() override;
 };
 
 }  // namespace esphome::epaper_spi
