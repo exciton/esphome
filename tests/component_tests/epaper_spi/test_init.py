@@ -19,6 +19,9 @@ from esphome.components.esp32 import (
     KEY_BOARD,
     KEY_VARIANT,
     VARIANT_ESP32,
+    VARIANT_ESP32C2,
+    VARIANT_ESP32C3,
+    VARIANT_ESP32C6,
     VARIANT_ESP32S3,
 )
 from esphome.components.esp8266 import gpio as esp8266_gpio  # noqa: F401  registers the pin schema
@@ -1411,6 +1414,45 @@ def test_partial_update_after_deep_sleep_rtc_memory(
                 "partial_update_after_deep_sleep": {"rtc_memory": "16kB"},
             }
         )
+
+
+@pytest.mark.parametrize(
+    ("variant", "fits", "too_big"),
+    [
+        (VARIANT_ESP32, "7kB", "8kB"),  # slow segment only: fast is PRO CPU only
+        (VARIANT_ESP32S3, "14kB", "15kB"),  # slow and fast segments
+        (VARIANT_ESP32C3, "7kB", "8kB"),  # one 8 kB RTC memory
+        (VARIANT_ESP32C6, "15kB", "16kB"),  # one 16 kB LP memory
+    ],
+)
+def test_rtc_memory_limit_follows_the_variant(
+    set_core_config: SetCoreConfigCallable,
+    variant: str,
+    fits: str,
+    too_big: str,
+) -> None:
+    """The store may use only the RTC memory the variant has, less what the system needs."""
+    set_core_config(
+        PlatformFramework.ESP32_IDF,
+        platform_data={KEY_BOARD: "esp32dev", KEY_VARIANT: variant},
+    )
+
+    assert _validate_image_store(fits) == cv.validate_bytes(fits)
+    with pytest.raises(cv.Invalid, match="at most"):
+        _validate_image_store(too_big)
+
+
+def test_rtc_memory_rejected_without_rtc_memory(
+    set_core_config: SetCoreConfigCallable,
+) -> None:
+    """The ESP32-C2 has no RTC memory to keep the image in."""
+    set_core_config(
+        PlatformFramework.ESP32_IDF,
+        platform_data={KEY_BOARD: "esp32dev", KEY_VARIANT: VARIANT_ESP32C2},
+    )
+
+    with pytest.raises(cv.Invalid, match="RTC memory"):
+        _validate_image_store("1kB")
 
 
 def test_rtc_memory_only_on_esp32(

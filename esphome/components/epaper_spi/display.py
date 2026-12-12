@@ -8,6 +8,18 @@ import esphome.codegen as cg
 from esphome.components import display, spi
 from esphome.components.const import CONF_HOLD_STATE
 from esphome.components.display import CONF_SHOW_TEST_CARD, validate_rotation
+from esphome.components.esp32.const import (
+    VARIANT_ESP32,
+    VARIANT_ESP32C3,
+    VARIANT_ESP32C5,
+    VARIANT_ESP32C6,
+    VARIANT_ESP32H2,
+    VARIANT_ESP32H21,
+    VARIANT_ESP32P4,
+    VARIANT_ESP32S2,
+    VARIANT_ESP32S3,
+    VARIANT_ESP32S31,
+)
 from esphome.components.mipi import (
     flatten_sequence,
     map_sequence,
@@ -58,12 +70,24 @@ PANEL = "panel"
 # The image is kept in the ESP32's RTC memory, so the display may lose it, or its power, while asleep
 CONF_RTC_MEMORY = "rtc_memory"
 
-# One display per build can keep its image in RTC memory. The store is split across the slow
-# RTC_NOINIT segment and the fast RTC_FAST segment, each about 8 kB and shared with the rest of the
-# system, so a frame too big for one segment (e.g. the 800x480 X4 Pro) still fits across both.
-IMAGE_STORE_SLOW_SIZE = 7 * 1024
-IMAGE_STORE_FAST_SIZE = 7 * 1024
-MAX_IMAGE_STORE_SIZE = IMAGE_STORE_SLOW_SIZE + IMAGE_STORE_FAST_SIZE
+# One display per build can keep its image in RTC memory. Each variant's RTC memory is shared with
+# the rest of the system, so the store leaves about 1 kB of each segment free. Where a variant has
+# separate slow and fast segments the store spans both, so a frame too big for one segment (e.g. the
+# 800x480 X4 Pro on an S3) still fits. Variants with a single LP memory put RTC_NOINIT and RTC_FAST
+# data in the same place, so only the first segment is used. The original ESP32's fast segment can
+# only be reached from the PRO CPU, and the loop runs on the APP CPU, so it is left out there.
+IMAGE_STORE_SEGMENTS: dict[str, tuple[int, int]] = {
+    VARIANT_ESP32: (7 * 1024, 0),
+    VARIANT_ESP32S2: (7 * 1024, 7 * 1024),
+    VARIANT_ESP32S3: (7 * 1024, 7 * 1024),
+    VARIANT_ESP32C3: (7 * 1024, 0),
+    VARIANT_ESP32C5: (15 * 1024, 0),
+    VARIANT_ESP32C6: (15 * 1024, 0),
+    VARIANT_ESP32H2: (3 * 1024, 0),
+    VARIANT_ESP32H21: (3 * 1024, 0),
+    VARIANT_ESP32P4: (28 * 1024, 0),
+    VARIANT_ESP32S31: (28 * 1024, 0),
+}
 
 epaper_spi_ns = cg.esphome_ns.namespace("epaper_spi")
 EPaperBase = epaper_spi_ns.class_(
@@ -132,12 +156,19 @@ def _sleep_resume_supported() -> bool:
     return get_esp32_variant() not in (VARIANT_ESP32C2, VARIANT_ESP32C61)
 
 
-def _validate_image_store(value: Any) -> int:
+def _image_store_segments() -> tuple[int, int] | None:
+    """The bytes the image store may use in the slow and fast RTC segments, or None without RTC memory."""
     if not CORE.is_esp32:
+        return None
+    from esphome.components.esp32 import get_esp32_variant
+
+    return IMAGE_STORE_SEGMENTS.get(get_esp32_variant())
+
+
+def _validate_image_store(value: Any) -> int:
+    if (segments := _image_store_segments()) is None:
         raise cv.Invalid("Only supported on ESP32 variants with RTC memory")
-    return cv.All(cv.validate_bytes, cv.int_range(min=1, max=MAX_IMAGE_STORE_SIZE))(
-        value
-    )
+    return cv.All(cv.validate_bytes, cv.int_range(min=1, max=sum(segments)))(value)
 
 
 IMAGE_STORE_SCHEMA = cv.Schema({cv.Required(CONF_RTC_MEMORY): _validate_image_store})
@@ -347,7 +378,7 @@ async def to_code(config):
             # The whole image is kept in RTC memory, so the panel may lose it, or its power, while asleep.
             # The slow segment is filled first; only a larger image spills into the fast one.
             total = mode[CONF_RTC_MEMORY]
-            slow = min(total, IMAGE_STORE_SLOW_SIZE)
+            slow = min(total, _image_store_segments()[0])
             cg.add_define("EPAPER_SPI_IMAGE_STORE_SLOW", slow)
             cg.add_define("EPAPER_SPI_IMAGE_STORE_FAST", total - slow)
             cg.add_define("EPAPER_SPI_IMAGE_STORE_SIZE", total)
