@@ -67,6 +67,9 @@ void EPaperSSD1681::refresh_screen(bool partial) {
 
 // A partial refresh compares against the image the panel keeps in 0x26, which deep sleep mode 2 discards, so the
 // next update after a mode 2 sleep must be a full one even if the cadence was lowered mid-update
+// With partial_update_after_deep_sleep: rtc_memory the panel still sleeps in mode 1 between updates, since 0x26
+// holds the image the next partial refresh compares against. Through the controller's deep sleep that option
+// lets the panel's power be cut, which loses the RAM whatever the mode.
 void EPaperSSD1681::deep_sleep() {
   EPaperSSD1683::deep_sleep();
   if (!this->is_using_partial_update_())
