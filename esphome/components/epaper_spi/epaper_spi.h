@@ -241,6 +241,11 @@ class EPaperBase : public Display,
    * reset and initialised it again.
    */
   virtual bool image_survives_sleep() const { return false; }
+  // Whether the first update after a wake may trust the image the panel holds. Not with the image kept in RTC
+  // memory: the panel may lose its RAM, or its power, while asleep, so when the store fails the update is full.
+  bool keeps_panel_image_() const {
+    return this->panel_holds_image_ && this->image_survives_sleep() && !this->image_in_rtc_memory_;
+  }
 
   struct SleepState {
     uint8_t update_count;

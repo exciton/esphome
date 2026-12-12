@@ -110,7 +110,7 @@ bool EPaperBase::teardown() {
     return true;
   }
 #endif
-  if (this->panel_holds_image_ && this->image_survives_sleep())
+  if (this->keeps_panel_image_())
     this->save_sleep_state_(true);
   return true;
 }

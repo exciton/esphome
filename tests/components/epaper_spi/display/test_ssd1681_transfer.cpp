@@ -28,6 +28,9 @@ class TestableSSD1681 : public EPaperSSD1681 {
   uint8_t update_count() const { return this->update_count_; }
   bool has_previous_frame() const { return this->sent_.is_valid(); }
   bool panel_holds_image() const { return this->panel_holds_image_; }
+  bool keeps_panel_image() const { return this->keeps_panel_image_(); }
+  /// partial_update_after_deep_sleep: rtc_memory, whose setter exists only where the store is built
+  void keep_image_in_rtc_memory() { this->image_in_rtc_memory_ = true; }
 
   /// What setup() restores after a deep sleep wake when the panel was left holding its image.
   void restore_after_wake(uint8_t update_count) {
@@ -393,6 +396,23 @@ TEST(EPaperSSD1681, TeardownFinishesTheUpdateAndSendsNothingMore) {
   const size_t n = bus.commands.size();
   EXPECT_TRUE(display.teardown()) << "a second teardown should be a no-op";
   EXPECT_EQ(bus.commands.size(), n);
+}
+
+/// With the image kept in RTC memory the panel may lose its RAM, or its power, while asleep, so teardown
+/// never counts on the panel's own image: if the RTC store fails, the first update after the wake is full.
+TEST(EPaperSSD1681, ImageInRtcMemoryNeverTrustsThePanelImage) {
+  TestableSSD1681 display(16, 2);
+  RecordingDelegate bus(&display.dc);
+  display.install(&bus, 5);
+
+  display.set_frame({0x0F, 0xF0, 0x3C, 0xC3});
+  display.set_dirty(0, 0, 16, 2);
+  display.run_update();
+  ASSERT_TRUE(display.panel_holds_image());
+  EXPECT_TRUE(display.keeps_panel_image()) << "the panel form should keep the panel's image";
+
+  display.keep_image_in_rtc_memory();
+  EXPECT_FALSE(display.keeps_panel_image()) << "a failed RTC store would fall back to the panel's image";
 }
 
 /// An update abandoned on a busy timeout leaves the panel in an unknown state, so it is not kept.
