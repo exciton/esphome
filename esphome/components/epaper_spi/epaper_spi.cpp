@@ -11,9 +11,9 @@
 #endif
 
 #ifdef EPAPER_SPI_IMAGE_STORE_SIZE
-#include <cstring>
 #include <esp_attr.h>
 #include <miniz.h>
+#include "image_store.h"
 #endif
 
 namespace esphome::epaper_spi {
@@ -169,71 +169,32 @@ static RTC_NOINIT_ATTR uint8_t s_image_store_slow[EPAPER_SPI_IMAGE_STORE_SLOW]; 
 static RTC_FAST_ATTR uint8_t s_image_store_fast[EPAPER_SPI_IMAGE_STORE_FAST];  // NOLINT
 #endif
 
-namespace {
-// Returns the segment a store offset lands in and how many bytes are left in that segment from there
-uint8_t *store_region(size_t position, size_t &available) {
-  if (position < EPAPER_SPI_IMAGE_STORE_SLOW) {
-    available = EPAPER_SPI_IMAGE_STORE_SLOW - position;
-    return s_image_store_slow + position;
-  }
 #if EPAPER_SPI_IMAGE_STORE_FAST > 0
-  const size_t fast_position = position - EPAPER_SPI_IMAGE_STORE_SLOW;
-  available = EPAPER_SPI_IMAGE_STORE_FAST - fast_position;
-  return s_image_store_fast + fast_position;
+static ImageStore s_image_store{s_image_store_slow, EPAPER_SPI_IMAGE_STORE_SLOW, s_image_store_fast,  // NOLINT
+                                EPAPER_SPI_IMAGE_STORE_FAST};
 #else
-  available = 0;
-  return nullptr;
+static ImageStore s_image_store{s_image_store_slow, EPAPER_SPI_IMAGE_STORE_SLOW, nullptr, 0};  // NOLINT
 #endif
-}
-// Copies length bytes into the store at position, crossing the segment boundary as needed
-void store_put(size_t position, const uint8_t *data, size_t length) {
-  while (length != 0) {
-    size_t available;
-    uint8_t *dest = store_region(position, available);
-    const size_t chunk = std::min(length, available);
-    memcpy(dest, data, chunk);
-    data += chunk;
-    position += chunk;
-    length -= chunk;
-  }
-}
 
+namespace {
 struct StoreWriter {
   size_t position;
 };
 mz_bool write_to_store(const void *data, int length, void *user) {
   auto *writer = static_cast<StoreWriter *>(user);
-  if (writer->position + length > EPAPER_SPI_IMAGE_STORE_SIZE)
+  if (!s_image_store.put(writer->position, static_cast<const uint8_t *>(data), length))
     return MZ_FALSE;
-  store_put(writer->position, static_cast<const uint8_t *>(data), length);
   writer->position += length;
   return MZ_TRUE;
 }
 }  // namespace
 
-uint32_t EPaperBase::image_store_hash_(size_t size) const {
-  uint32_t hash = FNV1_OFFSET_BASIS;
-  for (size_t position = 0; position != size;) {
-    size_t available;
-    const uint8_t *region = store_region(position, available);
-    const size_t chunk = std::min(size - position, available);
-    for (size_t i = 0; i != chunk; i++)
-      hash = fnv1_hash_extend(hash, region[i]);
-    position += chunk;
-  }
-  return hash;
-}
+uint32_t EPaperBase::image_store_hash_(size_t size) const { return s_image_store.hash(size); }
 
 // Copies the on-panel frame into RTC memory: as it is when it fits, otherwise as a DEFLATE stream
 bool EPaperBase::store_image_(bool &compressed, uint16_t &size) {
   const size_t length = this->stored_frame().size();
-  if (length <= EPAPER_SPI_IMAGE_STORE_SIZE) {
-    for (size_t index = 0; index != length;) {
-      size_t span;
-      const uint8_t *data = this->stored_frame().get_span(index, span);
-      store_put(index, data, span);
-      index += span;
-    }
+  if (s_image_store.put_frame(this->stored_frame())) {
     compressed = false;
     size = length;
     return true;
@@ -278,16 +239,7 @@ bool EPaperBase::restore_image_() {
   }
   bool ok = false;
   if (!state.image_compressed) {
-    if (state.image_size == length) {
-      for (size_t position = 0; position != length;) {
-        size_t available;
-        const uint8_t *region = store_region(position, available);
-        const size_t chunk = std::min(length - position, available);
-        memcpy(frame + position, region, chunk);
-        position += chunk;
-      }
-      ok = true;
-    }
+    ok = state.image_size == length && s_image_store.get(frame, length);
   } else {
     RAMAllocator<tinfl_decompressor> allocator;
     tinfl_decompressor *decompressor = allocator.allocate(1);
